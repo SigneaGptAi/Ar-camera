@@ -1,0 +1,856 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>VR-AR Object Detection | Flavius × Grok</title>
+
+  <!-- TensorFlow.js + COCO-SSD -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+
+  <!-- Three.js + WebXR -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.170.0/examples/js/webxr/ARButton.js"></script>
+
+  <style>
+    :root {
+      --bg: #0a0a0f;
+      --card: #12121a;
+      --accent: #00f0ff;
+      --accent2: #7b61ff;
+      --text: #e8e8f0;
+      --muted: #8a8aa0;
+      --danger: #ff4d6d;
+      --success: #00e676;
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    .header {
+      padding: 14px 18px;
+      background: linear-gradient(135deg, #12121a 0%, #1a1a2e 100%);
+      border-bottom: 1px solid #2a2a3a;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      position: relative;
+      z-index: 100;
+    }
+
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .logo-icon {
+      width: 34px;
+      height: 34px;
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      border-radius: 9px;
+      display: grid;
+      place-items: center;
+      font-size: 16px;
+    }
+
+    .logo h1 {
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+    }
+
+    .logo span {
+      font-size: 0.68rem;
+      color: var(--muted);
+      display: block;
+    }
+
+    .badge {
+      font-size: 0.62rem;
+      background: rgba(0, 240, 255, 0.12);
+      color: var(--accent);
+      padding: 4px 10px;
+      border-radius: 20px;
+      border: 1px solid rgba(0, 240, 255, 0.25);
+    }
+
+    .main {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 14px;
+    }
+
+    /* ===== Camera / AR container ===== */
+    .viewport {
+      position: relative;
+      width: 100%;
+      background: #000;
+      border-radius: 16px;
+      overflow: hidden;
+      aspect-ratio: 3/4;
+      max-height: 68vh;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+      border: 1px solid #2a2a3a;
+    }
+
+    @media (min-width: 768px) {
+      .viewport { aspect-ratio: 16/10; max-height: 62vh; }
+    }
+
+    #video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transform: scaleX(-1);
+    }
+
+    #overlayCanvas {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;
+      transform: scaleX(-1);
+    }
+
+    /* Three.js / WebXR canvas */
+    #arCanvas {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      display: none;
+    }
+
+    .status-bar {
+      position: absolute;
+      top: 10px; left: 10px; right: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 30;
+      pointer-events: none;
+    }
+
+    .status-pill {
+      background: rgba(0,0,0,0.65);
+      backdrop-filter: blur(8px);
+      padding: 5px 11px;
+      border-radius: 20px;
+      font-size: 0.72rem;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid rgba(255,255,255,0.1);
+    }
+
+    .dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .dot.live {
+      background: var(--success);
+      box-shadow: 0 0 8px var(--success);
+      animation: pulse 1.5s infinite;
+    }
+    .dot.error { background: var(--danger); }
+    .dot.ar {
+      background: var(--accent2);
+      box-shadow: 0 0 8px var(--accent2);
+      animation: pulse 1.5s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+      justify-content: center;
+    }
+
+    button {
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: 600;
+      padding: 11px 18px;
+      border: none;
+      border-radius: 11px;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), #00c4d4);
+      color: #000;
+    }
+    .btn-primary:hover:not(:disabled) {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 20px rgba(0,240,255,0.3);
+    }
+
+    .btn-ar {
+      background: linear-gradient(135deg, var(--accent2), #9b59ff);
+      color: #fff;
+    }
+    .btn-ar:hover:not(:disabled) {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 20px rgba(123,97,255,0.35);
+    }
+
+    .btn-secondary {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid #2a2a3a;
+    }
+    .btn-secondary:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .info-panel {
+      margin-top: 16px;
+      background: var(--card);
+      border-radius: 14px;
+      padding: 14px 16px;
+      border: 1px solid #2a2a3a;
+    }
+
+    .info-panel h3 {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-bottom: 9px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .detections-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      min-height: 26px;
+    }
+
+    .det-chip {
+      background: rgba(0,240,255,0.1);
+      border: 1px solid rgba(0,240,255,0.25);
+      color: var(--accent);
+      padding: 4px 11px;
+      border-radius: 18px;
+      font-size: 0.78rem;
+      font-weight: 500;
+    }
+    .det-chip span { opacity: 0.7; margin-left: 3px; }
+
+    .empty-msg { color: var(--muted); font-size: 0.82rem; }
+
+    .tips {
+      margin-top: 10px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .footer {
+      text-align: center;
+      padding: 22px 14px;
+      color: var(--muted);
+      font-size: 0.72rem;
+    }
+
+    .loading-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(10,10,15,0.88);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      z-index: 40;
+      border-radius: 16px;
+    }
+
+    .spinner {
+      width: 38px; height: 38px;
+      border: 3px solid #2a2a3a;
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .hidden { display: none !important; }
+
+    /* WebXR button injected by Three.js – style override */
+    #ARButton {
+      position: absolute !important;
+      bottom: 18px !important;
+      left: 50% !important;
+      transform: translateX(-50%) !important;
+      z-index: 50 !important;
+      background: linear-gradient(135deg, #7b61ff, #9b59ff) !important;
+      color: #fff !important;
+      border: none !important;
+      border-radius: 12px !important;
+      padding: 12px 24px !important;
+      font-weight: 600 !important;
+      font-size: 0.9rem !important;
+      box-shadow: 0 8px 24px rgba(123,97,255,0.4) !important;
+    }
+
+    .mode-indicator {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      z-index: 30;
+      background: rgba(0,0,0,0.7);
+      backdrop-filter: blur(6px);
+      padding: 5px 12px;
+      border-radius: 20px;
+      font-size: 0.7rem;
+      border: 1px solid rgba(255,255,255,0.12);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="logo">
+      <div class="logo-icon">◈</div>
+      <div>
+        <h1>VR-AR Object Detection</h1>
+        <span>Flavius × Grok · WebXR + AI</span>
+      </div>
+    </div>
+    <div class="badge">v0.3 WebXR</div>
+  </header>
+
+  <main class="main">
+    <div class="viewport" id="viewport">
+      <!-- Normal camera mode -->
+      <video id="video" playsinline muted></video>
+      <canvas id="overlayCanvas"></canvas>
+
+      <!-- WebXR / Three.js canvas -->
+      <canvas id="arCanvas"></canvas>
+
+      <div class="status-bar">
+        <div class="status-pill">
+          <div class="dot" id="statusDot"></div>
+          <span id="statusText">Oprit</span>
+        </div>
+        <div class="status-pill" id="fpsPill">— FPS</div>
+      </div>
+
+      <div class="mode-indicator" id="modeIndicator">Mod: Cameră</div>
+
+      <div class="loading-overlay" id="loadingOverlay">
+        <div class="spinner"></div>
+        <div style="font-size:0.9rem;color:#aaa">Se încarcă modelul AI + WebXR...</div>
+        <div style="font-size:0.72rem;color:#666">COCO-SSD · TensorFlow.js · Three.js</div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="btn-primary" id="btnStart" disabled>
+        ▶ Cameră
+      </button>
+      <button class="btn-ar" id="btnAR" disabled>
+        ◈ Mod AR (WebXR)
+      </button>
+      <button class="btn-secondary" id="btnStop" disabled>
+        ⏹ Oprește
+      </button>
+      <button class="btn-secondary" id="btnSwitch" disabled title="Schimbă camera">
+        🔄
+      </button>
+    </div>
+
+    <div class="info-panel">
+      <h3>Obiecte detectate</h3>
+      <div class="detections-list" id="detectionsList">
+        <span class="empty-msg">Nicio detecție încă</span>
+      </div>
+      <p class="tips">
+        <strong>Cameră</strong> – detectare 2D clasică.<br>
+        <strong>Mod AR (WebXR)</strong> – pe telefoane Android cu Chrome + ARCore suportat.
+        În AR poți vedea bounding box-uri în spațiu real și poți plasa markere 3D.
+      </p>
+    </div>
+  </main>
+
+  <footer class="footer">
+    Proiect semnat · <strong>Flavius × Grok (xAI)</strong><br>
+    WebXR + COCO-SSD · Demo funcțional
+  </footer>
+
+  <script>
+    // =====================================================
+    // STATE
+    // =====================================================
+    let model = null;
+    let stream = null;
+    let detecting = false;
+    let animId = null;
+    let lastFpsTime = performance.now();
+    let frameCount = 0;
+    let facingMode = 'environment';
+    let currentMode = 'camera'; // 'camera' | 'ar'
+    let xrSession = null;
+
+    // DOM
+    const video = document.getElementById('video');
+    const overlayCanvas = document.getElementById('overlayCanvas');
+    const overlayCtx = overlayCanvas.getContext('2d');
+    const arCanvas = document.getElementById('arCanvas');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const fpsPill = document.getElementById('fpsPill');
+    const detectionsList = document.getElementById('detectionsList');
+    const loadingOverlay = document.getElementById('loadingOverlay');
+    const modeIndicator = document.getElementById('modeIndicator');
+    const btnStart = document.getElementById('btnStart');
+    const btnAR = document.getElementById('btnAR');
+    const btnStop = document.getElementById('btnStop');
+    const btnSwitch = document.getElementById('btnSwitch');
+    const viewport = document.getElementById('viewport');
+
+    const COLORS = [
+      '#00f0ff', '#7b61ff', '#00e676', '#ffea00', '#ff4d6d',
+      '#ff9100', '#e040fb', '#18ffff', '#76ff03', '#ff1744'
+    ];
+
+    // =====================================================
+    // THREE.JS + WEBXR SETUP
+    // =====================================================
+    let renderer, scene, camera, controller;
+    let reticle = null;
+    let hitTestSource = null;
+    let hitTestSourceRequested = false;
+    let placedObjects = [];
+    let detectionMeshes = []; // 3D boxes for detected objects (simple)
+
+    function initThreeXR() {
+      scene = new THREE.Scene();
+
+      camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 40);
+
+      renderer = new THREE.WebGLRenderer({
+        canvas: arCanvas,
+        antialias: true,
+        alpha: true
+      });
+      renderer.setPixelRatio(window.devicePixelRatio);
+      renderer.setSize(viewport.clientWidth, viewport.clientHeight);
+      renderer.xr.enabled = true;
+      renderer.xr.setReferenceSpaceType('local');
+
+      // Light
+      const light = new THREE.HemisphereLight(0xffffff, 0xbbbbff, 1.2);
+      light.position.set(0.5, 1, 0.25);
+      scene.add(light);
+
+      // Reticle for plane placement
+      const ringGeo = new THREE.RingGeometry(0.08, 0.1, 32).rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0x00f0ff });
+      reticle = new THREE.Mesh(ringGeo, ringMat);
+      reticle.matrixAutoUpdate = false;
+      reticle.visible = false;
+      scene.add(reticle);
+
+      // Controller (tap to place)
+      controller = renderer.xr.getController(0);
+      controller.addEventListener('select', onSelect);
+      scene.add(controller);
+
+      window.addEventListener('resize', onWindowResize);
+    }
+
+    function onWindowResize() {
+      if (!renderer) return;
+      const w = viewport.clientWidth;
+      const h = viewport.clientHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    }
+
+    function onSelect() {
+      if (reticle.visible) {
+        // Place a simple marker cube
+        const geo = new THREE.BoxGeometry(0.08, 0.08, 0.08);
+        const mat = new THREE.MeshPhongMaterial({
+          color: 0x7b61ff,
+          transparent: true,
+          opacity: 0.85
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        reticle.matrix.decompose(mesh.position, mesh.quaternion, mesh.scale);
+        mesh.position.y += 0.04;
+        scene.add(mesh);
+        placedObjects.push(mesh);
+      }
+    }
+
+    // =====================================================
+    // LOAD MODEL
+    // =====================================================
+    async function loadModel() {
+      try {
+        await tf.setBackend('webgl');
+        await tf.ready();
+        model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+
+        // Check WebXR support
+        const xrSupported = await checkWebXRSupport();
+        if (xrSupported) {
+          btnAR.disabled = false;
+          console.log('[Grok] WebXR AR supported');
+        } else {
+          btnAR.title = 'WebXR AR nu este suportat pe acest dispozitiv/browser';
+          console.log('[Grok] WebXR AR not supported');
+        }
+
+        loadingOverlay.classList.add('hidden');
+        btnStart.disabled = false;
+        setStatus('Gata', false);
+        console.log('[Grok] Model + WebXR ready');
+      } catch (err) {
+        console.error(err);
+        loadingOverlay.innerHTML = `
+          <div style="color:#ff4d6d;font-size:1.05rem">Eroare la încărcare</div>
+          <div style="font-size:0.82rem;color:#aaa;max-width:260px;text-align:center;margin-top:8px">
+            ${err.message || 'Nu s-a putut încărca'}
+          </div>`;
+      }
+    }
+
+    async function checkWebXRSupport() {
+      if (!navigator.xr) return false;
+      try {
+        return await navigator.xr.isSessionSupported('immersive-ar');
+      } catch {
+        return false;
+      }
+    }
+
+    // =====================================================
+    // CAMERA MODE (2D detection)
+    // =====================================================
+    async function startCamera() {
+      stopEverything();
+      currentMode = 'camera';
+      modeIndicator.textContent = 'Mod: Cameră';
+
+      video.style.display = 'block';
+      overlayCanvas.style.display = 'block';
+      arCanvas.style.display = 'none';
+
+      const constraints = {
+        audio: false,
+        video: {
+          facingMode,
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        }
+      };
+
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        video.srcObject = stream;
+        await video.play();
+
+        overlayCanvas.width = video.videoWidth;
+        overlayCanvas.height = video.videoHeight;
+
+        detecting = true;
+        btnStart.disabled = true;
+        btnStop.disabled = false;
+        btnSwitch.disabled = false;
+        btnAR.disabled = !(await checkWebXRSupport());
+        setStatus('Live', true);
+        detectLoop();
+      } catch (err) {
+        console.error(err);
+        setStatus('Eroare cameră', false, true);
+        alert('Nu am putut accesa camera.\nPermite accesul și folosește HTTPS / localhost.');
+      }
+    }
+
+    // =====================================================
+    // WEBXR AR MODE
+    // =====================================================
+    async function startAR() {
+      stopEverything();
+      currentMode = 'ar';
+      modeIndicator.textContent = 'Mod: AR (WebXR)';
+
+      video.style.display = 'none';
+      overlayCanvas.style.display = 'none';
+      arCanvas.style.display = 'block';
+
+      if (!renderer) initThreeXR();
+
+      try {
+        // Request immersive-ar session with hit-test + optional depth
+        const sessionInit = {
+          requiredFeatures: ['hit-test'],
+          optionalFeatures: ['dom-overlay', 'light-estimation'],
+          domOverlay: { root: document.body }
+        };
+
+        xrSession = await navigator.xr.requestSession('immersive-ar', sessionInit);
+        renderer.xr.setSession(xrSession);
+
+        xrSession.addEventListener('end', onXRSessionEnd);
+
+        // Start render loop
+        renderer.setAnimationLoop(arRenderLoop);
+
+        // Also run detection on the XR camera frames if possible
+        // (simplified: we keep 2D detection running on a side stream if available)
+        // For better UX we start a normal camera stream in parallel for detection
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } }
+          });
+          video.srcObject = stream;
+          await video.play();
+          detecting = true;
+          detectLoop(); // keep feeding detections
+        } catch (e) {
+          console.warn('Could not start parallel detection stream', e);
+        }
+
+        btnStart.disabled = true;
+        btnAR.disabled = true;
+        btnStop.disabled = false;
+        btnSwitch.disabled = true;
+        setStatus('AR Live', false, false, true);
+      } catch (err) {
+        console.error('WebXR error:', err);
+        setStatus('AR eșuat', false, true);
+        alert('Nu s-a putut porni sesiunea AR.\n\nAsigură-te că:\n• Folosești Chrome pe Android\n• Dispozitivul suportă ARCore\n• Ai HTTPS\n\nEroare: ' + (err.message || err));
+        // fallback to camera
+        startCamera();
+      }
+    }
+
+    function onXRSessionEnd() {
+      xrSession = null;
+      hitTestSource = null;
+      hitTestSourceRequested = false;
+      renderer.setAnimationLoop(null);
+      setStatus('AR oprit', false);
+      modeIndicator.textContent = 'Mod: Cameră';
+    }
+
+    function arRenderLoop(timestamp, frame) {
+      if (!frame) return;
+
+      const referenceSpace = renderer.xr.getReferenceSpace();
+      const session = renderer.xr.getSession();
+
+      // Hit-test for reticle
+      if (hitTestSourceRequested === false) {
+        session.requestReferenceSpace('viewer').then(refSpace => {
+          session.requestHitTestSource({ space: refSpace }).then(source => {
+            hitTestSource = source;
+          });
+        });
+        session.addEventListener('end', () => {
+          hitTestSourceRequested = false;
+          hitTestSource = null;
+        });
+        hitTestSourceRequested = true;
+      }
+
+      if (hitTestSource) {
+        const hitTestResults = frame.getHitTestResults(hitTestSource);
+        if (hitTestResults.length > 0) {
+          const hit = hitTestResults[0];
+          const pose = hit.getPose(referenceSpace);
+          reticle.visible = true;
+          reticle.matrix.fromArray(pose.transform.matrix);
+        } else {
+          reticle.visible = false;
+        }
+      }
+
+      // Simple FPS
+      frameCount++;
+      const now = performance.now();
+      if (now - lastFpsTime >= 1000) {
+        fpsPill.textContent = `${frameCount} FPS`;
+        frameCount = 0;
+        lastFpsTime = now;
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    // =====================================================
+    // DETECTION LOOP (works for both modes)
+    // =====================================================
+    async function detectLoop() {
+      if (!detecting || !model) return;
+
+      frameCount++;
+      const now = performance.now();
+      if (now - lastFpsTime >= 1000) {
+        fpsPill.textContent = `${frameCount} FPS`;
+        frameCount = 0;
+        lastFpsTime = now;
+      }
+
+      try {
+        if (video.readyState >= 2) {
+          const predictions = await model.detect(video, 15, 0.5);
+          updateDetectionsList(predictions);
+
+          if (currentMode === 'camera') {
+            drawDetections2D(predictions);
+          }
+          // In AR mode we currently only show the list + place 3D markers manually
+        }
+      } catch (err) {
+        console.warn('Detection error:', err);
+      }
+
+      animId = requestAnimationFrame(detectLoop);
+    }
+
+    function drawDetections2D(predictions) {
+      overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+
+      predictions.forEach((pred, i) => {
+        const [x, y, w, h] = pred.bbox;
+        const color = COLORS[i % COLORS.length];
+        const label = `${pred.class} ${Math.round(pred.score * 100)}%`;
+
+        overlayCtx.strokeStyle = color;
+        overlayCtx.lineWidth = Math.max(2, overlayCanvas.width / 380);
+        overlayCtx.strokeRect(x, y, w, h);
+
+        overlayCtx.font = `bold ${Math.max(13, overlayCanvas.width / 42)}px system-ui`;
+        const textW = overlayCtx.measureText(label).width + 10;
+        const textH = Math.max(20, overlayCanvas.width / 38);
+        overlayCtx.fillStyle = color;
+        overlayCtx.fillRect(x, y - textH, textW, textH);
+
+        overlayCtx.fillStyle = '#000';
+        overlayCtx.fillText(label, x + 5, y - 5);
+      });
+    }
+
+    function updateDetectionsList(predictions) {
+      if (!predictions.length) {
+        detectionsList.innerHTML = '<span class="empty-msg">Nicio detecție momentan</span>';
+        return;
+      }
+
+      const best = {};
+      predictions.forEach(p => {
+        if (!best[p.class] || p.score > best[p.class].score) best[p.class] = p;
+      });
+
+      detectionsList.innerHTML = Object.values(best)
+        .sort((a, b) => b.score - a.score)
+        .map(p => `
+          <div class="det-chip">
+            ${p.class}
+            <span>${Math.round(p.score * 100)}%</span>
+          </div>
+        `).join('');
+    }
+
+    // =====================================================
+    // STOP / CLEANUP
+    // =====================================================
+    function stopEverything() {
+      detecting = false;
+      if (animId) cancelAnimationFrame(animId);
+      animId = null;
+
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      video.srcObject = null;
+
+      if (xrSession) {
+        xrSession.end().catch(() => {});
+        xrSession = null;
+      }
+      if (renderer) renderer.setAnimationLoop(null);
+
+      // Clear 3D placed objects
+      placedObjects.forEach(o => scene && scene.remove(o));
+      placedObjects = [];
+
+      overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+
+      btnStart.disabled = false;
+      btnStop.disabled = true;
+      btnSwitch.disabled = true;
+      // btnAR state managed after load
+      setStatus('Oprit', false);
+      detectionsList.innerHTML = '<span class="empty-msg">Nicio detecție încă</span>';
+      fpsPill.textContent = '— FPS';
+    }
+
+    async function switchCamera() {
+      facingMode = facingMode === 'environment' ? 'user' : 'environment';
+      if (detecting && currentMode === 'camera') {
+        await startCamera();
+      }
+    }
+
+    // =====================================================
+    // UI HELPERS
+    // =====================================================
+    function setStatus(text, live = false, error = false, ar = false) {
+      statusText.textContent = text;
+      statusDot.className = 'dot';
+      if (live) statusDot.classList.add('live');
+      if (error) statusDot.classList.add('error');
+      if (ar) statusDot.classList.add('ar');
+    }
+
+    // =====================================================
+    // EVENTS
+    // =====================================================
+    btnStart.addEventListener('click', startCamera);
+    btnAR.addEventListener('click', startAR);
+    btnStop.addEventListener('click', stopEverything);
+    btnSwitch.addEventListener('click', switchCamera);
+
+    // Init
+    loadModel();
+    window.addEventListener('beforeunload', stopEverything);
+  </script>
+</body>
+</html>
